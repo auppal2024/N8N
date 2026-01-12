@@ -1,0 +1,245 @@
+{
+  "name": "Error Notifications & Monitoring",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [240, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const errorData = items[0].json;\n\nconst workflowName = errorData.workflow?.name || 'Unknown';\nconst workflowId = errorData.workflow?.id || 'unknown';\nconst executionId = errorData.execution?.id || 'unknown';\nconst nodeName = errorData.node?.name || 'Unknown';\nconst nodeType = errorData.node?.type || 'unknown';\n\nconst errorMessage = errorData.error?.message || 'No error message';\nconst errorStack = errorData.error?.stack || '';\nconst errorType = errorData.error?.name || 'Error';\n\nconst inputData = errorData.error?.context?.data || {};\n\nlet severity = 'medium';\nif (errorMessage.includes('timeout') || errorMessage.includes('ECONNREFUSED')) {\n  severity = 'high';\n} else if (errorMessage.includes('validation') || errorMessage.includes('invalid')) {\n  severity = 'low';\n} else if (nodeName.includes('AI') || nodeName.includes('Ollama')) {\n  severity = 'medium';\n}\n\nreturn [{\n  json: {\n    timestamp: new Date().toISOString(),\n    severity: severity,\n    workflow_name: workflowName,\n    workflow_id: workflowId,\n    execution_id: executionId,\n    node_name: nodeName,\n    node_type: nodeType,\n    error_type: errorType,\n    error_message: errorMessage,\n    error_stack: errorStack,\n    input_data: JSON.stringify(inputData).substring(0, 500),\n    alert_title: '[' + severity.toUpperCase() + '] Error in ' + workflowName,\n    alert_message: 'Node ' + nodeName + ' failed: ' + errorMessage\n  }\n}];"
+      },
+      "id": "parse-error",
+      "name": "Parse Error Details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO error_logs (workflow_name, node_name, error_type, error_message, error_stack, input_data, timestamp)\nVALUES (\n  '{{ $json.workflow_name }}',\n  '{{ $json.node_name }}',\n  '{{ $json.error_type }}',\n  '{{ $json.error_message }}',\n  '{{ $json.error_stack }}',\n  '{{ $json.input_data }}',\n  '{{ $json.timestamp }}'\n)",
+        "options": {}
+      },
+      "id": "log-to-database",
+      "name": "Log to Database",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [680, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.severity }}",
+              "value2": "high",
+              "operation": "equals"
+            }
+          ]
+        }
+      },
+      "id": "check-severity",
+      "name": "Check Severity",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [680, 500]
+    },
+    {
+      "parameters": {
+        "jsCode": "const alert = items[0].json;\n\nconsole.log('HIGH SEVERITY ALERT:');\nconsole.log('Workflow:', alert.workflow_name);\nconsole.log('Node:', alert.node_name);\nconsole.log('Error:', alert.error_message);\nconsole.log('Severity:', alert.severity);\n\nreturn [{\n  json: {\n    ...alert,\n    notification_sent: true,\n    notification_type: 'console_alert',\n    notification_timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "send-alert",
+      "name": "Send Alert (High Priority)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const alert = items[0].json;\n\nconsole.log('Standard Error Logged:', alert.workflow_name, '-', alert.node_name, '-', alert.error_message);\n\nreturn [{\n  json: {\n    ...alert,\n    notification_sent: false,\n    notification_type: 'log_only'\n  }\n}];"
+      },
+      "id": "log-only",
+      "name": "Log Only (Standard)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 600]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE error_logs\nSET retry_count = retry_count + 1\nWHERE node_name = '{{ $json.node_name }}'\n  AND error_type = '{{ $json.error_type }}'\n  AND timestamp >= NOW() - INTERVAL '1 hour'\n  AND resolved = false",
+        "options": {}
+      },
+      "id": "update-retry",
+      "name": "Update Retry Count",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1120, 500],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "errors/recent",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "errors-webhook",
+      "name": "Recent Errors API",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [240, 800],
+      "webhookId": "recent-errors-webhook"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT \n  id,\n  workflow_name,\n  node_name,\n  error_type,\n  error_message,\n  retry_count,\n  resolved,\n  timestamp\nFROM error_logs\nWHERE timestamp >= NOW() - INTERVAL '24 hours'\nORDER BY timestamp DESC\nLIMIT 50",
+        "options": {}
+      },
+      "id": "get-errors",
+      "name": "Get Recent Errors",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [460, 800],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  \"status\": \"success\",\n  \"period\": \"last_24_hours\",\n  \"error_count\": $json.length || 0,\n  \"errors\": $json\n} }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "errors-response",
+      "name": "Errors Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [680, 800]
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Error Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Error Details": {
+      "main": [
+        [
+          {
+            "node": "Log to Database",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Check Severity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Severity": {
+      "main": [
+        [
+          {
+            "node": "Send Alert (High Priority)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Only (Standard)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Alert (High Priority)": {
+      "main": [
+        [
+          {
+            "node": "Update Retry Count",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Only (Standard)": {
+      "main": [
+        [
+          {
+            "node": "Update Retry Count",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recent Errors API": {
+      "main": [
+        [
+          {
+            "node": "Get Recent Errors",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Recent Errors": {
+      "main": [
+        [
+          {
+            "node": "Errors Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 2,
+  "updatedAt": "2026-01-11T13:00:00.000Z",
+  "versionId": "1.0.0"
+}

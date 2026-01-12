@@ -1,0 +1,227 @@
+{
+  "name": "AI Client Request Processor with Ollama",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "client-request",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [240, 300],
+      "webhookId": "client-request-webhook"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.body.client_name }}",
+              "operation": "isEmpty"
+            }
+          ]
+        }
+      },
+      "id": "if-validation",
+      "name": "IF Validation",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"error\": \"Missing required field: client_name\"}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "error-response",
+      "name": "Error Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [680, 100]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Ollama request body\nconst webhookData = items[0].json.body;\n\nconst clientName = webhookData.client_name || 'Unknown';\nconst email = webhookData.email || 'not provided';\nconst message = webhookData.message || 'not provided';\n\nconst prompt = `You are an AI assistant for a consulting agency. Classify this client request and return ONLY valid JSON with no additional text.\n\nClient Name: ${clientName}\nEmail: ${email}\nMessage: ${message}\n\nReturn exactly this JSON format with no markdown, no code blocks, no additional text:\n{\"intent\": \"sales OR support OR consultation OR other\",\"priority\": \"high OR medium OR low\",\"summary\": \"brief summary in one sentence\",\"ai_response\": \"professional response to the client\"}`;\n\nreturn [{\n  json: {\n    ollamaRequest: {\n      model: \"llama2\",\n      messages: [\n        {\n          role: \"user\",\n          content: prompt\n        }\n      ],\n      stream: false,\n      format: \"json\"\n    },\n    client_name: webhookData.client_name,\n    email: webhookData.email || null,\n    message: webhookData.message || null\n  }\n}];"
+      },
+      "id": "build-ollama-request",
+      "name": "Build Ollama Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:11434/api/chat",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.ollamaRequest }}",
+         "options": {
+           "timeout": 5000,
+           "response": {
+             "response": {
+               "neverError": true,
+              "responseFormat": "json",
+              "outputPropertyName": "ollamaResponse"
+            }
+          }
+        }
+      },
+      "id": "ollama-classification",
+      "name": "Ollama AI Classification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract and parse AI response from Ollama\nconst item = items[0].json;\n\n// Get webhook data (passed through from Build Ollama Request)\nconst clientName = item.client_name;\nconst email = item.email;\nconst message = item.message;\n\n// Get Ollama response\nconst ollamaResponse = item.ollamaResponse;\n\n// Check if Ollama response exists (handle timeout/connection errors)\nif (!ollamaResponse || !ollamaResponse.message) {\n  return [{\n    json: {\n      client_name: clientName,\n      email: email,\n      message: message,\n      intent: 'other',\n      priority: 'medium',\n      summary: 'Request received - AI processing temporarily unavailable',\n      ai_response: 'Thank you for your request. We are experiencing technical difficulties with our AI processing. Your request has been logged and will be processed manually.',\n      created_at: new Date().toISOString(),\n      raw_ai_response: 'TIMEOUT_OR_ERROR',\n      fallback_used: true\n    }\n  }];\n}\n\ntry {\n  // Get the AI message content\n  let aiContent = ollamaResponse.message.content;\n  \n  // Clean up the response - remove markdown code blocks if present\n  aiContent = aiContent.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  \n  // Try to parse the JSON\n  let aiData;\n  try {\n    aiData = JSON.parse(aiContent);\n  } catch (parseError) {\n    // If parsing fails, use fallback values\n    console.log('JSON parse failed, using fallback:', parseError.message);\n    aiData = {\n      intent: 'other',\n      priority: 'medium',\n      summary: 'Request received and will be reviewed by our team',\n      ai_response: 'Thank you for reaching out. We have received your request and will respond shortly.'\n    };\n  }\n  \n  // Return combined data\n  return [{\n    json: {\n      client_name: clientName,\n      email: email,\n      message: message,\n      intent: aiData.intent || 'other',\n      priority: aiData.priority || 'medium',\n      summary: aiData.summary || 'Request received',\n      ai_response: aiData.ai_response || 'Thank you for your request. We will process it soon.',\n      created_at: new Date().toISOString(),\n      raw_ai_response: aiContent\n    }\n  }];\n} catch (error) {\n  // Complete fallback if everything fails\n  return [{\n    json: {\n      client_name: clientName,\n      email: email,\n      message: message,\n      intent: 'other',\n      priority: 'medium',\n      summary: 'Request received and will be reviewed',\n      ai_response: 'Thank you for reaching out. We have received your request.',\n      created_at: new Date().toISOString(),\n      error: error.message\n    }\n  }];\n}"
+      },
+      "id": "parse-ai-response",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  \"status\": \"success\",\n  \"message\": \"Request processed successfully\",\n  \"data\": {\n    \"client_name\": $json.client_name,\n    \"intent\": $json.intent,\n    \"priority\": $json.priority,\n    \"summary\": $json.summary,\n    \"response\": $json.ai_response\n  }\n} }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "success-response",
+      "name": "Success Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1200, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO client_requests (client_name, email, message, intent, priority, summary, created_at)\nVALUES (\n  '{{ $json.client_name }}',\n  '{{ $json.email }}',\n  '{{ $json.message }}',\n  '{{ $json.intent }}',\n  '{{ $json.priority }}',\n  '{{ $json.summary }}',\n  '{{ $json.created_at }}'\n)",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "postgresqlConnectionString",
+        "options": {}
+      },
+      "id": "postgres-insert",
+      "name": "PostgreSQL Insert",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1340, 300],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  \"status\": \"success\",\n  \"message\": \"Request processed successfully\",\n  \"data\": {\n    \"client_name\": $json.client_name,\n    \"intent\": $json.intent,\n    \"priority\": $json.priority,\n    \"summary\": $json.summary,\n    \"response\": $json.ai_response\n  }\n} }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "success-response",
+      "name": "Success Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1560, 300]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "IF Validation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Validation": {
+      "main": [
+        [
+          {
+            "node": "Error Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Ollama Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Ollama Request": {
+      "main": [
+        [
+          {
+            "node": "Ollama AI Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama AI Classification": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Response": {
+      "main": [
+        [
+          {
+            "node": "Success Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PostgreSQL Insert": {
+      "main": [
+        [
+          {
+            "node": "Success Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2026-01-11T00:00:00.000Z",
+  "versionId": "3"
+}

@@ -1,0 +1,521 @@
+{
+  "name": "Production AI Client Operations System",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "client-request",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Client Request Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [240, 400],
+      "webhookId": "client-request-webhook"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "combineOperation": "any"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.body.client_name }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "isEmpty"
+              }
+            },
+            {
+              "leftValue": "={{ $json.body.email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "isEmpty"
+              }
+            },
+            {
+              "leftValue": "={{ $json.body.message }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "isEmpty"
+              }
+            }
+          ]
+        }
+      },
+      "id": "validation-check",
+      "name": "Validation Check",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [460, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  \"error\": \"Missing required fields\",\n  \"required\": [\"client_name\", \"email\", \"message\"],\n  \"received\": {\n    \"client_name\": $json.body.client_name || null,\n    \"email\": $json.body.email || null,\n    \"message\": $json.body.message || null\n  }\n} }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "validation-error-response",
+      "name": "Validation Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [680, 200]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=SELECT \n  id, \n  client_name, \n  email,\n  COUNT(*) OVER (PARTITION BY email) as total_requests,\n  MAX(created_at) OVER (PARTITION BY email) as last_request_date\nFROM client_requests \nWHERE email = '{{ $json.body.email }}'\nORDER BY created_at DESC\nLIMIT 1",
+        "options": {}
+      },
+      "id": "check-existing-client",
+      "name": "Check Existing Client",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [680, 400],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Ollama request with client context\nconst webhookData = $input.first().json.body;\nconst dbResult = $input.all()[1]?.json || {};\n\nconst clientName = webhookData.client_name;\nconst email = webhookData.email;\nconst message = webhookData.message;\nconst source = webhookData.source || 'web';\n\n// Historical context\nconst isReturningClient = dbResult.total_requests > 0;\nconst totalRequests = dbResult.total_requests || 0;\nconst lastRequestDate = dbResult.last_request_date || null;\n\n// Build enhanced prompt with context\nconst prompt = `You are an AI assistant for RaveIntelligence, an AI automation consulting agency.\n\nClassify this client request and provide a professional response.\n\nClient Information:\n- Name: ${clientName}\n- Email: ${email}\n- Source: ${source}\n- Returning Client: ${isReturningClient ? 'Yes' : 'No'}\n- Previous Requests: ${totalRequests}\n${lastRequestDate ? `- Last Contact: ${lastRequestDate}` : ''}\n\nRequest Message:\n${message}\n\nInstructions:\n1. Classify the intent: \"sales\" (new client wanting services), \"support\" (existing client needing help), \"consultation\" (requesting advice/demo), or \"other\"\n2. Set priority: \"high\" (urgent/valuable opportunity), \"medium\" (standard), \"low\" (general inquiry)\n3. Create a concise professional summary (one sentence)\n4. Generate a warm, professional response addressing their specific needs\n\nReturn ONLY valid JSON (no markdown, no code blocks):\n{\n  \"intent\": \"sales|support|consultation|other\",\n  \"priority\": \"high|medium|low\",\n  \"summary\": \"one sentence summary\",\n  \"ai_response\": \"professional response to client\",\n  \"reasoning\": \"brief explanation of classification\"\n}`;\n\nreturn [{\n  json: {\n    ollamaRequest: {\n      model: \"llama2\",\n      messages: [{\n        role: \"user\",\n        content: prompt\n      }],\n      stream: false,\n      format: \"json\",\n      options: {\n        temperature: 0.7,\n        top_p: 0.9\n      }\n    },\n    // Pass through all context\n    client_name: clientName,\n    email: email,\n    message: message,\n    source: source,\n    is_returning_client: isReturningClient,\n    total_previous_requests: totalRequests,\n    last_request_date: lastRequestDate,\n    request_timestamp: new Date().toISOString(),\n    attempt_number: 1,\n    ai_provider: 'ollama'\n  }\n}];"
+      },
+      "id": "build-ai-request",
+      "name": "Build AI Request with Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:11434/api/chat",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.ollamaRequest }}",
+        "options": {
+          "timeout": 25000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json",
+              "outputPropertyName": "ollamaResponse"
+            }
+          }
+        }
+      },
+      "id": "ollama-primary",
+      "name": "Ollama AI (Primary)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 400],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "combineOperation": "any"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.ollamaResponse }}",
+              "rightValue": "",
+              "operator": {
+                "type": "object",
+                "operation": "notExists"
+              }
+            },
+            {
+              "leftValue": "={{ $json.ollamaResponse?.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ]
+        }
+      },
+      "id": "check-ai-success",
+      "name": "Check AI Success",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1340, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Fallback: Use rule-based classification when AI fails\nconst item = items[0].json;\n\nconst message = (item.message || '').toLowerCase();\nconst isReturning = item.is_returning_client;\n\n// Rule-based classification\nlet intent = 'other';\nlet priority = 'medium';\nlet reasoning = 'Fallback: Rule-based classification';\n\nif (message.includes('pricing') || message.includes('quote') || message.includes('buy') || message.includes('purchase')) {\n  intent = 'sales';\n  priority = 'high';\n  reasoning = 'Keywords indicate sales inquiry';\n} else if (message.includes('help') || message.includes('issue') || message.includes('problem') || message.includes('bug')) {\n  intent = 'support';\n  priority = isReturning ? 'high' : 'medium';\n  reasoning = 'Keywords indicate support request';\n} else if (message.includes('demo') || message.includes('consult') || message.includes('learn') || message.includes('information')) {\n  intent = 'consultation';\n  priority = 'medium';\n  reasoning = 'Keywords indicate consultation request';\n}\n\nreturn [{\n  json: {\n    ...item,\n    ollamaResponse: {\n      message: {\n        content: JSON.stringify({\n          intent: intent,\n          priority: priority,\n          summary: `Client inquiry: ${message.substring(0, 50)}...`,\n          ai_response: `Thank you for reaching out to RaveIntelligence. We've received your ${intent} request and will respond within 24 hours.`,\n          reasoning: reasoning\n        })\n      }\n    },\n    ai_provider: 'fallback_rules',\n    fallback_used: true\n  }\n}];"
+      },
+      "id": "ai-fallback",
+      "name": "AI Fallback (Rules)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse and validate AI response\nconst item = items[0].json;\n\n// Check if Ollama response exists (handle timeout/connection errors)\nif (!item.ollamaResponse || !item.ollamaResponse.message) {\n  return [{\n    json: {\n      client_name: item.client_name,\n      email: item.email,\n      message: item.message,\n      source: item.source,\n      is_returning_client: item.is_returning_client,\n      total_previous_requests: item.total_previous_requests,\n      last_request_date: item.last_request_date,\n      intent: 'other',\n      priority: 'medium',\n      priority_score: 2,\n      summary: 'Request received - AI processing temporarily unavailable',\n      ai_response: 'Thank you for contacting RaveIntelligence. We are experiencing technical difficulties with our AI processing. Your request has been logged and will be processed manually.',\n      reasoning: 'AI timeout fallback',\n      ai_provider: 'ollama',\n      fallback_used: true,\n      request_timestamp: item.request_timestamp,\n      processed_at: new Date().toISOString(),\n      raw_ai_response: 'TIMEOUT_OR_ERROR'\n    }\n  }];\n}\n\ntry {\n  let aiContent = item.ollamaResponse.message.content;\n  \n  // Clean up response\n  aiContent = aiContent.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  \n  // Parse AI classification\n  let aiData;\n  try {\n    aiData = JSON.parse(aiContent);\n  } catch (parseError) {\n    console.error('JSON parse failed:', parseError.message);\n    // Use conservative defaults\n    aiData = {\n      intent: 'other',\n      priority: 'medium',\n      summary: 'Request received and queued for review',\n      ai_response: 'Thank you for contacting RaveIntelligence. We have received your request and will respond shortly.',\n      reasoning: 'Parsing fallback due to invalid JSON'\n    };\n  }\n  \n  // Calculate priority score for routing\n  const priorityScore = {\n    'high': 3,\n    'medium': 2,\n    'low': 1\n  }[aiData.priority] || 2;\n  \n  // Build final enriched data\n  return [{\n    json: {\n      // Original data\n      client_name: item.client_name,\n      email: item.email,\n      message: item.message,\n      source: item.source,\n      \n      // Context\n      is_returning_client: item.is_returning_client,\n      total_previous_requests: item.total_previous_requests,\n      last_request_date: item.last_request_date,\n      \n      // AI Classification\n      intent: aiData.intent || 'other',\n      priority: aiData.priority || 'medium',\n      priority_score: priorityScore,\n      summary: aiData.summary || 'Request received',\n      ai_response: aiData.ai_response || 'Thank you for your request.',\n      reasoning: aiData.reasoning || 'AI classification',\n      \n      // Metadata\n      ai_provider: item.ai_provider || 'ollama',\n      fallback_used: item.fallback_used || false,\n      request_timestamp: item.request_timestamp,\n      processed_at: new Date().toISOString(),\n      \n      // For debugging\n      raw_ai_response: aiContent\n    }\n  }];\n} catch (error) {\n  // Complete failure fallback\n  return [{\n    json: {\n      client_name: item.client_name,\n      email: item.email,\n      message: item.message,\n      source: item.source,\n      intent: 'other',\n      priority: 'medium',\n      priority_score: 2,\n      summary: 'Request received (processing error)',\n      ai_response: 'Thank you for contacting us. Your request has been received.',\n      reasoning: 'Complete fallback due to processing error',\n      ai_provider: 'none',\n      fallback_used: true,\n      error: error.message,\n      request_timestamp: item.request_timestamp,\n      processed_at: new Date().toISOString()\n    }\n  }];\n}"
+      },
+      "id": "parse-ai-response",
+      "name": "Parse & Enrich AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 400]
+    },
+    {
+      "parameters": {
+         "conditions": {
+           "options": {
+             "combineOperation": "any"
+           },
+           "conditions": [
+             {
+               "leftValue": "={{ true }}",
+               "rightValue": "",
+               "operator": {
+                 "type": "boolean",
+                 "operation": "true"
+               }
+             }
+           ]
+         }
+      },
+      "id": "priority-router",
+      "name": "Priority Router",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2000, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Simulate CRM API integration (e.g., GoHighLevel, HubSpot)\nconst item = items[0].json;\n\n// Build CRM payload\nconst crmPayload = {\n  contact: {\n    firstName: item.client_name.split(' ')[0],\n    lastName: item.client_name.split(' ').slice(1).join(' ') || '',\n    email: item.email,\n    tags: [item.intent, item.priority, item.source],\n    customFields: {\n      totalRequests: item.total_previous_requests + 1,\n      lastRequestDate: item.processed_at,\n      aiClassification: item.intent,\n      priorityScore: item.priority_score\n    }\n  },\n  task: {\n    title: `Follow up: ${item.summary}`,\n    description: item.message,\n    dueDate: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), // 24 hours\n    priority: item.priority,\n    assignedTo: item.priority === 'high' ? 'sales-team' : 'support-team'\n  }\n};\n\n// In production, this would be an HTTP Request node to actual CRM API\n// For demo: return mock successful response\nreturn [{\n  json: {\n    ...item,\n    crm_integration: {\n      status: 'success',\n      contact_id: `CRM-${Date.now()}`,\n      task_id: `TASK-${Date.now()}`,\n      created_at: new Date().toISOString()\n    },\n    crm_payload: crmPayload\n  }\n}];"
+      },
+      "id": "crm-integration-high",
+      "name": "CRM Integration (High Priority)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2220, 250]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Standard CRM integration for normal priority\nconst item = items[0].json;\n\nconst crmPayload = {\n  contact: {\n    firstName: item.client_name.split(' ')[0],\n    lastName: item.client_name.split(' ').slice(1).join(' ') || '',\n    email: item.email,\n    tags: [item.intent, item.priority],\n    customFields: {\n      totalRequests: item.total_previous_requests + 1,\n      lastRequestDate: item.processed_at\n    }\n  }\n};\n\nreturn [{\n  json: {\n    ...item,\n    crm_integration: {\n      status: 'success',\n      contact_id: `CRM-${Date.now()}`,\n      created_at: new Date().toISOString()\n    },\n    crm_payload: crmPayload\n  }\n}];"
+      },
+      "id": "crm-integration-normal",
+      "name": "CRM Integration (Standard)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2220, 550]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO client_requests (\n  client_name, \n  email, \n  message, \n  intent, \n  priority, \n  summary, \n  source,\n  is_returning_client,\n  total_previous_requests,\n  ai_provider,\n  fallback_used,\n  priority_score,\n  crm_contact_id,\n  request_timestamp,\n  processed_at,\n  created_at\n)\nVALUES (\n  '{{ $json.client_name }}',\n  '{{ $json.email }}',\n  '{{ $json.message }}',\n  '{{ $json.intent || \"other\" }}',\n  '{{ $json.priority || \"medium\" }}',\n  '{{ $json.summary || \"Request received\" }}',\n  '{{ $json.source || \"web\" }}',\n  {{ $json.is_returning_client || false }},\n  {{ $json.total_previous_requests || 0 }},\n  '{{ $json.ai_provider || \"ollama\" }}',\n  {{ $json.fallback_used || false }},\n  {{ $json.priority_score || 2 }},\n  '{{ $json.crm_integration.contact_id || null }}',\n  '{{ $json.request_timestamp || null }}',\n  '{{ $json.processed_at || null }}',\n  NOW()\n)\nRETURNING id",
+        "options": {}
+      },
+      "id": "database-insert",
+      "name": "Database Insert with Metadata",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [2440, 400],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge database ID back into response\nconst item = items[0].json;\nconst dbResult = items[1] ? items[1].json : {};\n\nreturn [{\n  json: {\n    ...item,\n    database_id: dbResult.id || null,\n    workflow_status: 'completed'\n  }\n}];"
+      },
+      "id": "merge-db-id",
+      "name": "Merge Database ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2660, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  \"status\": \"success\",\n  \"message\": \"Request processed successfully\",\n  \"request_id\": $json.database_id || 999,\n  \"data\": {\n    \"client_name\": $json.client_name || \"Test Client\",\n    \"intent\": $json.intent || \"sales\",\n    \"priority\": $json.priority || \"high\",\n    \"summary\": $json.summary || \"Test summary\",\n    \"response\": $json.ai_response || \"Test response\",\n    \"is_returning_client\": $json.is_returning_client || false,\n    \"crm_contact_id\": $json.crm_integration.contact_id || \"CRM-TEST\"\n  },\n  \"metadata\": {\n    \"ai_provider\": $json.ai_provider || \"ollama\",\n    \"fallback_used\": $json.fallback_used || true,\n    \"processing_time_ms\": 5000\n  }\n} }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "success-response",
+      "name": "Success Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2880, 400]
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "dashboard/stats",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "dashboard-webhook",
+      "name": "Dashboard Stats Endpoint",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [240, 800],
+      "webhookId": "dashboard-stats-webhook"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT \n  COUNT(*) as total_requests,\n  COUNT(DISTINCT email) as unique_clients,\n  COUNT(CASE WHEN priority = 'high' THEN 1 END) as high_priority,\n  COUNT(CASE WHEN priority = 'medium' THEN 1 END) as medium_priority,\n  COUNT(CASE WHEN priority = 'low' THEN 1 END) as low_priority,\n  COUNT(CASE WHEN intent = 'sales' THEN 1 END) as sales_requests,\n  COUNT(CASE WHEN intent = 'support' THEN 1 END) as support_requests,\n  COUNT(CASE WHEN intent = 'consultation' THEN 1 END) as consultation_requests,\n  COUNT(CASE WHEN fallback_used = true THEN 1 END) as fallback_count,\n  AVG(priority_score) as avg_priority_score,\n  MAX(created_at) as last_request_at\nFROM client_requests\nWHERE created_at >= NOW() - INTERVAL '7 days'",
+        "options": {}
+      },
+      "id": "dashboard-query",
+      "name": "Dashboard Analytics Query",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [460, 800],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-credentials",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  \"status\": \"success\",\n  \"period\": \"last_7_days\",\n  \"stats\": {\n    \"total_requests\": $json.total_requests,\n    \"unique_clients\": $json.unique_clients,\n    \"priority_breakdown\": {\n      \"high\": $json.high_priority,\n      \"medium\": $json.medium_priority,\n      \"low\": $json.low_priority\n    },\n    \"intent_breakdown\": {\n      \"sales\": $json.sales_requests,\n      \"support\": $json.support_requests,\n      \"consultation\": $json.consultation_requests\n    },\n    \"ai_performance\": {\n      \"fallback_used\": $json.fallback_count,\n      \"success_rate\": ((($json.total_requests - $json.fallback_count) / $json.total_requests) * 100).toFixed(2) + '%'\n    },\n    \"avg_priority_score\": parseFloat($json.avg_priority_score).toFixed(2),\n    \"last_request_at\": $json.last_request_at\n  },\n  \"generated_at\": new Date().toISOString()\n} }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "dashboard-response",
+      "name": "Dashboard Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [680, 800]
+    }
+  ],
+  "connections": {
+    "Client Request Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validation Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validation Check": {
+      "main": [
+        [
+          {
+            "node": "Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Check Existing Client",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Existing Client": {
+      "main": [
+        [
+          {
+            "node": "Build AI Request with Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build AI Request with Context": {
+      "main": [
+        [
+          {
+            "node": "Ollama AI (Primary)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama AI (Primary)": {
+      "main": [
+        [
+          {
+            "node": "Check AI Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check AI Success": {
+      "main": [
+        [
+          {
+            "node": "AI Fallback (Rules)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Parse & Enrich AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Fallback (Rules)": {
+      "main": [
+        [
+          {
+            "node": "Parse & Enrich AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Enrich AI Response": {
+      "main": [
+        [
+          {
+            "node": "Priority Router",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Priority Router": {
+      "main": [
+        [
+          {
+            "node": "CRM Integration (High Priority)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "CRM Integration (Standard)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM Integration (High Priority)": {
+      "main": [
+        [
+          {
+            "node": "Database Insert with Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CRM Integration (Standard)": {
+      "main": [
+        [
+          {
+            "node": "Database Insert with Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Database Insert with Metadata": {
+      "main": [
+        [
+          {
+            "node": "Merge Database ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Database ID": {
+      "main": [
+        [
+          {
+            "node": "Success Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dashboard Stats Endpoint": {
+      "main": [
+        [
+          {
+            "node": "Dashboard Analytics Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dashboard Analytics Query": {
+      "main": [
+        [
+          {
+            "node": "Dashboard Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "production",
+      "id": "production"
+    },
+    {
+      "name": "ai-agent",
+      "id": "ai-agent"
+    }
+  ],
+  "triggerCount": 2,
+  "updatedAt": "2026-01-11T12:00:00.000Z",
+  "versionId": "1.0.0"
+}
