@@ -1,0 +1,51 @@
+{
+  "name": "n8n-job-listings",
+  "version": "1.0.0",
+  "description": "VS Code development environment for building high-quality n8n workflows",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "nodemon src/index.js",
+    "dev:server": "node src/index.js",
+    "test": "jest",
+    "test:connection": "node scripts/test-connection.js",
+    "test:linkedin": "node scripts/test-linkedin-api.js",
+    "test:email": "node scripts/test-email.js",
+    "setup:db": "node scripts/setup-database.js",
+    "setup:linkedin-premium": "node scripts/setup-linkedin-premium.js",
+    "test:credentials": "node scripts/test-credentials.js",
+    "test:all": "node scripts/test-all.js",
+    "create:panda-workflow": "node workflows/create-panda-workflow.js",
+    "create:rss-workflow": "node workflows/create-rss-workflow.js",
+    "test:rss-system": "node scripts/test-rss-system.js",
+    "start": "node src/index.js",
+    "lint": "eslint src/**/*.js",
+    "format": "prettier --write src/**/*.js"
+  },
+  "keywords": [
+    "n8n",
+    "workflow",
+    "automation",
+    "linkedin",
+    "jobs"
+  ],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "eslint": "^8.57.0",
+    "jest": "^29.7.0",
+    "nodemon": "^3.0.2",
+    "prettier": "^3.2.5"
+  },
+  "dependencies": {
+    "axios": "^1.6.7",
+    "cheerio": "^1.0.0-rc.12",
+    "dotenv": "^16.4.5",
+    "moment": "^2.30.1",
+    "n8n-mcp": "^2.33.5",
+    "nodemailer": "^6.9.8",
+    "pg": "^8.11.3",
+    "puppeteer": "^21.0.0",
+    "winston": "^3.19.0",
+    "xml2js": "^0.6.2"
+  }
+}
